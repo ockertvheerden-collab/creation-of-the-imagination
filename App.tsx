@@ -148,6 +148,7 @@ export default function App() {
   const [rotation, setRotation] = useState(0);
   const [materialIndex, setMaterialIndex] = useState(0);
   const [modelName, setModelName] = useState('Little house');
+  const [renderedObj, setRenderedObj] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
   const material = materials[materialIndex];
 
@@ -194,12 +195,14 @@ export default function App() {
     } else {
       setModelName('Hand-drawn model');
     }
+    setRenderedObj(null);
     setScreen('preview');
   };
   const renderModel = () => {
-    const modelError = getModelError(strokes, depth);
-    if (modelError) {
-      setNotice(modelError);
+    try {
+      setRenderedObj(createObj(strokes, depth));
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'This outline could not be rendered as a solid.');
       return;
     }
     setNotice('');
@@ -212,12 +215,17 @@ export default function App() {
     setPrompt('');
     setMode('sketch');
     setModelName('Untitled model');
+    setRenderedObj(null);
     setNotice('');
     setScreen('edit');
   };
   const exportModel = async () => {
     try {
-      const obj = createObj(strokes, depth);
+      if (!renderedObj) {
+        setNotice('Render the final model before exporting it.');
+        return;
+      }
+      const obj = renderedObj;
       const slug = modelName.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48);
       const fileName = `${slug || 'my-model'}.obj`;
       if (Platform.OS === 'web') {
@@ -398,78 +406,82 @@ export default function App() {
                 <View><Text style={styles.metaValue}>{getClosedShapes(strokes).length}</Text><Text style={styles.metaLabel}>SOLID PARTS</Text></View>
                 <View><Text style={styles.metaValue}>{material.name}</Text><Text style={styles.metaLabel}>SURFACE</Text></View>
               </View>
-              <View style={styles.controls}>
-                <View style={styles.controlHeader}>
-                  <Text style={styles.controlLabel}>MODEL THICKNESS</Text>
-                  <Text style={styles.controlValue}>{depth * 2.5} mm</Text>
-                </View>
-                <View style={styles.depthControls}>
-                  <Pressable
-                    accessibilityLabel="Reduce model thickness"
-                    onPress={() => setDepth((value) => Math.max(1, value - 1))}
-                    style={styles.adjustButton}
-                  >
-                    <Text style={styles.adjustButtonText}>-</Text>
-                  </Pressable>
-                  <View style={styles.depthTrack}>
-                    {Array.from({ length: 8 }, (_, index) => (
-                      <View key={index} style={[styles.depthSegment, index < depth && styles.depthSegmentActive]} />
-                    ))}
-                  </View>
-                  <Pressable
-                    accessibilityLabel="Increase model thickness"
-                    onPress={() => setDepth((value) => Math.min(8, value + 1))}
-                    style={styles.adjustButton}
-                  >
-                    <Text style={styles.adjustButtonText}>+</Text>
-                  </Pressable>
-                </View>
-              </View>
-              <View style={styles.controls}>
-                <View style={styles.controlHeader}>
-                  <Text style={styles.controlLabel}>SURFACE & COLOUR</Text>
-                  <Text style={styles.controlValue}>{material.name}</Text>
-                </View>
-                <View style={styles.materialRow}>
-                  {materials.map((option, index) => (
-                    <Pressable
-                      key={option.name}
-                      accessibilityRole="button"
-                      accessibilityLabel={`${option.name} material`}
-                      onPress={() => setMaterialIndex(index)}
-                      style={[styles.materialOption, index === materialIndex && styles.materialOptionSelected]}
-                    >
-                      <View style={[styles.materialSwatch, { backgroundColor: option.color }]}>
-                        <View style={[styles.swatchHighlight, { backgroundColor: option.light }]} />
+              {screen === 'preview' && (
+                <>
+                  <View style={styles.controls}>
+                    <View style={styles.controlHeader}>
+                      <Text style={styles.controlLabel}>MODEL THICKNESS</Text>
+                      <Text style={styles.controlValue}>{depth * 2.5} mm</Text>
+                    </View>
+                    <View style={styles.depthControls}>
+                      <Pressable
+                        accessibilityLabel="Reduce model thickness"
+                        onPress={() => setDepth((value) => Math.max(1, value - 1))}
+                        style={styles.adjustButton}
+                      >
+                        <Text style={styles.adjustButtonText}>-</Text>
+                      </Pressable>
+                      <View style={styles.depthTrack}>
+                        {Array.from({ length: 8 }, (_, index) => (
+                          <View key={index} style={[styles.depthSegment, index < depth && styles.depthSegmentActive]} />
+                        ))}
                       </View>
-                      <Text style={[styles.materialName, index === materialIndex && styles.materialNameSelected]}>
-                        {option.name}
-                      </Text>
-                    </Pressable>
-                  ))}
-                </View>
-              </View>
-              <View style={styles.controls}>
-                <View style={styles.controlHeader}>
-                  <Text style={styles.controlLabel}>ORBIT THE VIEW</Text>
-                  <Text style={styles.controlValue}>{rotation} deg</Text>
-                </View>
-                <View style={styles.rotationRow}>
-                  <Pressable onPress={() => setRotation((value) => value - 30)} style={styles.rotationButton}>
-                    <Text style={styles.rotationButtonText}>‹ 30 deg</Text>
-                  </Pressable>
-                  <Pressable onPress={() => setRotation(0)} style={styles.rotationButton}>
-                    <Text style={styles.rotationButtonText}>RESET VIEW</Text>
-                  </Pressable>
-                  <Pressable onPress={() => setRotation((value) => value + 30)} style={styles.rotationButton}>
-                    <Text style={styles.rotationButtonText}>30 deg ›</Text>
-                  </Pressable>
-                </View>
-              </View>
-              <View style={styles.tipRow}>
-                <View style={styles.tipDot} />
-                <Text style={styles.tipText}>This is a real extruded solid. Your sketch is the model, not a placeholder.</Text>
-              </View>
+                      <Pressable
+                        accessibilityLabel="Increase model thickness"
+                        onPress={() => setDepth((value) => Math.min(8, value + 1))}
+                        style={styles.adjustButton}
+                      >
+                        <Text style={styles.adjustButtonText}>+</Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                  <View style={styles.controls}>
+                    <View style={styles.controlHeader}>
+                      <Text style={styles.controlLabel}>SURFACE & COLOUR</Text>
+                      <Text style={styles.controlValue}>{material.name}</Text>
+                    </View>
+                    <View style={styles.materialRow}>
+                      {materials.map((option, index) => (
+                        <Pressable
+                          key={option.name}
+                          accessibilityRole="button"
+                          accessibilityLabel={`${option.name} material`}
+                          onPress={() => setMaterialIndex(index)}
+                          style={[styles.materialOption, index === materialIndex && styles.materialOptionSelected]}
+                        >
+                          <View style={[styles.materialSwatch, { backgroundColor: option.color }]}>
+                            <View style={[styles.swatchHighlight, { backgroundColor: option.light }]} />
+                          </View>
+                          <Text style={[styles.materialName, index === materialIndex && styles.materialNameSelected]}>
+                            {option.name}
+                          </Text>
+                        </Pressable>
+                      ))}
+                    </View>
+                  </View>
+                  <View style={styles.controls}>
+                    <View style={styles.controlHeader}>
+                      <Text style={styles.controlLabel}>ORBIT THE VIEW</Text>
+                      <Text style={styles.controlValue}>{rotation} deg</Text>
+                    </View>
+                    <View style={styles.rotationRow}>
+                      <Pressable onPress={() => setRotation((value) => value - 30)} style={styles.rotationButton}>
+                        <Text style={styles.rotationButtonText}>‹ 30 deg</Text>
+                      </Pressable>
+                      <Pressable onPress={() => setRotation(0)} style={styles.rotationButton}>
+                        <Text style={styles.rotationButtonText}>RESET VIEW</Text>
+                      </Pressable>
+                      <Pressable onPress={() => setRotation((value) => value + 30)} style={styles.rotationButton}>
+                        <Text style={styles.rotationButtonText}>30 deg ›</Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                  <View style={styles.tipRow}>
+                    <View style={styles.tipDot} />
+                    <Text style={styles.tipText}>This is a real extruded solid. Your sketch is the model, not a placeholder.</Text>
+                  </View>
+                </>
+              )}
               {screen === 'preview' ? (
                 <View style={styles.previewActions}>
                   <Pressable onPress={() => { setNotice(''); setScreen('edit'); }} style={styles.backButton}>
