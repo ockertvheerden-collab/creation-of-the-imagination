@@ -14,11 +14,12 @@ No computer or Expo Go app is needed to use the hosted web demo. Open the link i
 
 ## What is in this first version
 
-- Draw directly on a touch-friendly 2D canvas, or describe an idea with text.
-- Preview a sample 3D-style model and adjust its depth, material, color, and rotation.
-- Review the design before choosing **Generate with AI**.
+- Draw closed outlines directly on a touch-friendly 2D canvas; undo, redo, and clear edits.
+- Describe a common shape (star, heart, moon, tree, rocket, mountain, vase, mug, robot, flower, car, fish, or house) to create a local 3D draft.
+- Extrude the actual outlines into a shaded, textured solid preview. Adjust thickness, material, and view angle.
+- Render the finished model and export a Wavefront OBJ file for use in a 3D editor.
 
-The preview and AI generation are demonstrations only. No AI provider is connected yet, so the final action explains that live generation will come in a later version. The app is designed so a real generation service can be added after a provider is selected.
+The current text-to-3D flow uses on-device shape presets, not generative AI. No AI provider is connected. Sketch extrusion, preview, final render, and OBJ export work locally without an account or API key. Open/self-intersecting outlines may not export as solids.
 
 ## Run locally
 

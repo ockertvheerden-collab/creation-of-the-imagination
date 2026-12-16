@@ -1,7 +1,9 @@
 import { StatusBar } from 'expo-status-bar';
 import {
+  Platform,
   Pressable,
   SafeAreaView,
+  Share,
   ScrollView,
   StyleSheet,
   Text,
@@ -9,30 +11,35 @@ import {
   View,
 } from 'react-native';
 import { useState } from 'react';
+import { ExtrudedModel, type Material } from './ExtrudedModel';
+import { createObj, createStrokesFromPrompt, getClosedShapes, starterSketch, type Point, type Stroke } from './model';
 
-type Point = { x: number; y: number };
-type Stroke = { color: string; points: Point[] };
 type Mode = 'sketch' | 'text';
+type AppScreen = 'edit' | 'preview' | 'rendered';
 
 const ink = '#20251F';
 const muted = '#777B72';
 const accent = '#C95F42';
 const paper = '#F8F7F2';
 
-const starterSketch: Stroke[] = [
-  { color: ink, points: [{ x: 0.23, y: 0.43 }, { x: 0.5, y: 0.2 }, { x: 0.77, y: 0.43 }] },
-  { color: ink, points: [{ x: 0.29, y: 0.4 }, { x: 0.29, y: 0.76 }, { x: 0.71, y: 0.76 }, { x: 0.71, y: 0.4 }] },
-  { color: ink, points: [{ x: 0.43, y: 0.76 }, { x: 0.43, y: 0.59 }, { x: 0.56, y: 0.59 }, { x: 0.56, y: 0.76 }] },
-  { color: ink, points: [{ x: 0.35, y: 0.48 }, { x: 0.42, y: 0.48 }, { x: 0.42, y: 0.55 }, { x: 0.35, y: 0.55 }, { x: 0.35, y: 0.48 }] },
-  { color: ink, points: [{ x: 0.58, y: 0.48 }, { x: 0.65, y: 0.48 }, { x: 0.65, y: 0.55 }, { x: 0.58, y: 0.55 }, { x: 0.58, y: 0.48 }] },
-];
-
-const materials = [
+const materials: Material[] = [
   { name: 'Terracotta', color: '#D78668', shade: '#AD5946', light: '#E8B59A' },
   { name: 'Sea glass', color: '#78AAA0', shade: '#4C827B', light: '#A8D0C3' },
   { name: 'Sunstone', color: '#D5A34F', shade: '#A87831', light: '#F0D18B' },
   { name: 'Lavender', color: '#9A8BB9', shade: '#71648F', light: '#C6B9DB' },
 ];
+
+function getModelError(strokes: Stroke[], depth: number): string | null {
+  if (getClosedShapes(strokes).length === 0) {
+    return 'Draw a closed outline with at least three points to make a solid 3D model.';
+  }
+  try {
+    createObj(strokes, depth);
+    return null;
+  } catch (error) {
+    return error instanceof Error ? error.message : 'This outline could not be rendered as a solid.';
+  }
+}
 
 function LineSegment({ from, to, color, width, height }: {
   from: Point;
@@ -129,65 +136,117 @@ function DrawingPad({ color, strokes, onStrokesChange }: {
   );
 }
 
-function ModelPreview({ material, depth, rotation }: {
-  material: (typeof materials)[number];
-  depth: number;
-  rotation: number;
-}) {
-  return (
-    <View style={styles.modelStage}>
-      <View style={styles.modelFloor} />
-      <View style={[styles.modelGroup, { transform: [{ rotateZ: `${rotation}deg` }] }]}>
-        <View style={[styles.modelShadow, { width: 140 + depth * 12 }]} />
-        {Array.from({ length: depth }, (_, index) => (
-          <View
-            key={index}
-            style={[
-              styles.modelLayer,
-              {
-                backgroundColor: material.shade,
-                bottom: 34 + index * 13,
-                left: 44 + index * 7,
-              },
-            ]}
-          />
-        ))}
-        <View style={[styles.modelSide, { backgroundColor: material.shade, borderColor: material.shade }]} />
-        <View style={[styles.modelFace, { backgroundColor: material.color, borderColor: material.shade }]}>
-          <View style={[styles.modelRoof, { backgroundColor: material.light }]} />
-          <View style={[styles.modelWindow, { backgroundColor: material.light }]} />
-          <View style={[styles.modelDoor, { backgroundColor: material.shade }]} />
-          <View style={[styles.modelHighlight, { backgroundColor: material.light }]} />
-        </View>
-        <View style={[styles.modelTop, { backgroundColor: material.light }]} />
-      </View>
-      <View style={styles.axisTag}>
-        <Text style={styles.axisTagText}>3D PREVIEW</Text>
-      </View>
-    </View>
-  );
-}
-
 export default function App() {
   const [mode, setMode] = useState<Mode>('sketch');
-  const [screen, setScreen] = useState<'edit' | 'preview'>('edit');
+  const [screen, setScreen] = useState<AppScreen>('edit');
   const [strokes, setStrokes] = useState(starterSketch);
+  const [undoStack, setUndoStack] = useState<Stroke[][]>([]);
+  const [redoStack, setRedoStack] = useState<Stroke[][]>([]);
   const [brushColor, setBrushColor] = useState(ink);
   const [prompt, setPrompt] = useState('');
-  const [depth, setDepth] = useState(4);
-  const [rotation, setRotation] = useState(-8);
+  const [depth, setDepth] = useState(5);
+  const [rotation, setRotation] = useState(0);
   const [materialIndex, setMaterialIndex] = useState(0);
+  const [modelName, setModelName] = useState('Little house');
   const [notice, setNotice] = useState('');
   const material = materials[materialIndex];
 
-  const resetSketch = () => setStrokes([]);
-  const requestGeneration = () => {
-    const description = mode === 'text' ? prompt.trim() : 'your sketch';
-    if (mode === 'text' && !description) {
-      setNotice('Add a short description first, then preview your idea.');
+  const updateStrokes = (next: Stroke[]) => {
+    setUndoStack((history) => [...history, strokes]);
+    setRedoStack([]);
+    setStrokes(next);
+  };
+  const resetSketch = () => updateStrokes([]);
+  const undo = () => {
+    const previous = undoStack[undoStack.length - 1];
+    if (!previous) return;
+    setRedoStack((history) => [...history, strokes]);
+    setStrokes(previous);
+    setUndoStack((history) => history.slice(0, -1));
+  };
+  const redo = () => {
+    const next = redoStack[redoStack.length - 1];
+    if (!next) return;
+    setUndoStack((history) => [...history, strokes]);
+    setStrokes(next);
+    setRedoStack((history) => history.slice(0, -1));
+  };
+  const continueToPreview = () => {
+    const design = mode === 'text' ? prompt.trim() : '';
+    if (mode === 'text' && !design) {
+      setNotice('Describe an object first, or switch to drawing.');
       return;
     }
-    setNotice(`Your ${description} is ready for the AI renderer. Live 3D generation will be added in a future version.`);
+
+    const nextStrokes = mode === 'text' ? createStrokesFromPrompt(design) : strokes;
+    const modelError = getModelError(nextStrokes, depth);
+    if (modelError) {
+      setNotice(modelError);
+      return;
+    }
+
+    setNotice('');
+    if (mode === 'text') {
+      setStrokes(nextStrokes);
+      setUndoStack([]);
+      setRedoStack([]);
+      setModelName(design);
+    } else {
+      setModelName('Hand-drawn model');
+    }
+    setScreen('preview');
+  };
+  const renderModel = () => {
+    const modelError = getModelError(strokes, depth);
+    if (modelError) {
+      setNotice(modelError);
+      return;
+    }
+    setNotice('');
+    setScreen('rendered');
+  };
+  const startNewIdea = () => {
+    setStrokes([]);
+    setUndoStack([]);
+    setRedoStack([]);
+    setPrompt('');
+    setMode('sketch');
+    setModelName('Untitled model');
+    setNotice('');
+    setScreen('edit');
+  };
+  const exportModel = async () => {
+    try {
+      const obj = createObj(strokes, depth);
+      const slug = modelName.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48);
+      const fileName = `${slug || 'my-model'}.obj`;
+      if (Platform.OS === 'web') {
+        const file = new File([obj], fileName, { type: 'text/plain' });
+        if (navigator.canShare?.({ files: [file] }) && navigator.share) {
+          await navigator.share({ title: fileName, files: [file] });
+        } else {
+          const url = URL.createObjectURL(file);
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = fileName;
+          document.body.appendChild(link);
+          link.click();
+          link.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }
+      } else {
+        const result = await Share.share({ title: fileName, message: `Save this OBJ mesh as ${fileName}:\n\n${obj}` });
+        if (result.action === Share.dismissedAction) {
+          setNotice('Sharing was cancelled. Your rendered model is still here.');
+          return;
+        }
+      }
+      setNotice(Platform.OS === 'web'
+        ? `${fileName} is ready. Open it in a 3D editor.`
+        : 'OBJ mesh data sent to your share menu. Save it as a .obj file to open in a 3D editor.');
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'The model could not be exported.');
+    }
   };
 
   return (
@@ -219,17 +278,21 @@ export default function App() {
           <View style={styles.stepLine} />
           <Step number="02" label="PREVIEW" active={screen === 'preview'} />
           <View style={styles.stepLine} />
-          <Step number="03" label="GENERATE" active={false} />
+          <Step number="03" label="RENDER" active={screen === 'rendered'} />
         </View>
 
         <View style={styles.card}>
           <View style={styles.cardHeader}>
             <View>
-              <Text style={styles.sectionKicker}>{screen === 'edit' ? '01 / YOUR IDEA' : '02 / SHAPE YOUR MODEL'}</Text>
-              <Text style={styles.cardTitle}>{screen === 'edit' ? 'Start with an idea' : 'Make it yours'}</Text>
+              <Text style={styles.sectionKicker}>
+                {screen === 'edit' ? '01 / YOUR IDEA' : screen === 'preview' ? '02 / LIVE SOLID PREVIEW' : '03 / FINISHED MODEL'}
+              </Text>
+              <Text style={styles.cardTitle}>
+                {screen === 'edit' ? 'Start with an idea' : screen === 'preview' ? 'Make it yours' : 'Your model is ready'}
+              </Text>
             </View>
             <View style={styles.stepCount}>
-              <Text style={styles.stepCountText}>{screen === 'edit' ? '1 OF 3' : '2 OF 3'}</Text>
+              <Text style={styles.stepCountText}>{screen === 'edit' ? '1 OF 3' : screen === 'preview' ? '2 OF 3' : '3 OF 3'}</Text>
             </View>
           </View>
 
@@ -243,11 +306,13 @@ export default function App() {
                 <>
                   <View style={styles.canvasToolbar}>
                     <Text style={styles.canvasLabel}>YOUR DRAWING</Text>
-                    <Pressable onPress={resetSketch} hitSlop={8}>
-                      <Text style={styles.textButton}>CLEAR CANVAS</Text>
-                    </Pressable>
+                    <View style={styles.canvasActions}>
+                      <CanvasAction label="UNDO" onPress={undo} disabled={undoStack.length === 0} />
+                      <CanvasAction label="REDO" onPress={redo} disabled={redoStack.length === 0} />
+                      <CanvasAction label="CLEAR" onPress={resetSketch} disabled={strokes.length === 0} />
+                    </View>
                   </View>
-                  <DrawingPad color={brushColor} strokes={strokes} onStrokesChange={setStrokes} />
+                  <DrawingPad color={brushColor} strokes={strokes} onStrokesChange={updateStrokes} />
                   <View style={styles.brushRow}>
                     <Text style={styles.brushLabel}>PEN</Text>
                     {[ink, accent, '#668677', '#D6A14A'].map((color) => (
@@ -277,41 +342,83 @@ export default function App() {
                     value={prompt}
                   />
                   <View style={styles.promptFooter}>
-                    <Text style={styles.promptHint}>A few details help shape your preview</Text>
+                    <Text style={styles.promptHint}>Creates a local 3D draft from a matching shape</Text>
                     <Text style={styles.promptCount}>{prompt.length}/280</Text>
+                  </View>
+                  <View style={styles.promptSuggestions}>
+                    {['A star', 'A little house', 'A red heart'].map((suggestion) => (
+                      <Pressable key={suggestion} onPress={() => setPrompt(suggestion)} style={styles.suggestionChip}>
+                        <Text style={styles.suggestionText}>{suggestion}</Text>
+                      </Pressable>
+                    ))}
                   </View>
                 </View>
               )}
               <View style={styles.tipRow}>
                 <View style={styles.tipDot} />
-                <Text style={styles.tipText}>No need to be perfect. You can refine it in the next step.</Text>
+                <Text style={styles.tipText}>Close your outline to give the model a solid face. You can refine it next.</Text>
               </View>
-              <PrimaryButton label="Continue to 3D preview" onPress={() => { setNotice(''); setScreen('preview'); }} />
+              <PrimaryButton label="Build my 3D preview" onPress={continueToPreview} />
             </>
           ) : (
             <>
-              <ModelPreview material={material} depth={depth} rotation={rotation} />
+              {screen === 'rendered' && (
+                <View style={styles.renderComplete}>
+                  <View style={styles.renderCheck}><Text style={styles.renderCheckText}>✓</Text></View>
+                  <View style={styles.renderCopy}>
+                    <Text style={styles.renderTitle}>Solid model rendered</Text>
+                    <Text style={styles.renderSubtitle}>{modelName} · {getClosedShapes(strokes).length} extruded parts</Text>
+                  </View>
+                </View>
+              )}
+              <View style={[styles.modelStage, screen === 'rendered' && styles.modelStageFinal]}>
+                <ExtrudedModel
+                  strokes={strokes}
+                  material={material}
+                  depth={depth}
+                  angle={rotation}
+                  final={screen === 'rendered'}
+                />
+                <View style={styles.axisTag}>
+                  <View style={styles.liveDot} />
+                  <Text style={styles.axisTagText}>{screen === 'rendered' ? 'RENDERED SOLID' : 'LIVE 3D MODEL'}</Text>
+                </View>
+                <View style={styles.modelNameTag}>
+                  <Text style={styles.modelNameTagText} numberOfLines={1}>{modelName}</Text>
+                </View>
+                {getClosedShapes(strokes).length === 0 && (
+                  <View style={styles.emptyModel}>
+                    <Text style={styles.emptyModelTitle}>No solid outline yet</Text>
+                    <Text style={styles.emptyModelBody}>Return to the canvas and draw a closed shape.</Text>
+                  </View>
+                )}
+              </View>
+              <View style={styles.modelMeta}>
+                <View><Text style={styles.metaValue}>{depth * 2.5} mm</Text><Text style={styles.metaLabel}>DEPTH</Text></View>
+                <View><Text style={styles.metaValue}>{getClosedShapes(strokes).length}</Text><Text style={styles.metaLabel}>SOLID PARTS</Text></View>
+                <View><Text style={styles.metaValue}>{material.name}</Text><Text style={styles.metaLabel}>SURFACE</Text></View>
+              </View>
               <View style={styles.controls}>
                 <View style={styles.controlHeader}>
-                  <Text style={styles.controlLabel}>EXTRUSION DEPTH</Text>
-                  <Text style={styles.controlValue}>{depth} layers</Text>
+                  <Text style={styles.controlLabel}>MODEL THICKNESS</Text>
+                  <Text style={styles.controlValue}>{depth * 2.5} mm</Text>
                 </View>
                 <View style={styles.depthControls}>
                   <Pressable
-                    accessibilityLabel="Reduce model depth"
+                    accessibilityLabel="Reduce model thickness"
                     onPress={() => setDepth((value) => Math.max(1, value - 1))}
                     style={styles.adjustButton}
                   >
                     <Text style={styles.adjustButtonText}>-</Text>
                   </Pressable>
                   <View style={styles.depthTrack}>
-                    {Array.from({ length: 6 }, (_, index) => (
+                    {Array.from({ length: 8 }, (_, index) => (
                       <View key={index} style={[styles.depthSegment, index < depth && styles.depthSegmentActive]} />
                     ))}
                   </View>
                   <Pressable
-                    accessibilityLabel="Increase model depth"
-                    onPress={() => setDepth((value) => Math.min(6, value + 1))}
+                    accessibilityLabel="Increase model thickness"
+                    onPress={() => setDepth((value) => Math.min(8, value + 1))}
                     style={styles.adjustButton}
                   >
                     <Text style={styles.adjustButtonText}>+</Text>
@@ -344,32 +451,46 @@ export default function App() {
               </View>
               <View style={styles.controls}>
                 <View style={styles.controlHeader}>
-                  <Text style={styles.controlLabel}>ROTATE YOUR MODEL</Text>
+                  <Text style={styles.controlLabel}>ORBIT THE VIEW</Text>
                   <Text style={styles.controlValue}>{rotation} deg</Text>
                 </View>
                 <View style={styles.rotationRow}>
-                  <Pressable onPress={() => setRotation((value) => value - 15)} style={styles.rotationButton}>
-                    <Text style={styles.rotationButtonText}>- 15 deg</Text>
+                  <Pressable onPress={() => setRotation((value) => value - 30)} style={styles.rotationButton}>
+                    <Text style={styles.rotationButtonText}>‹ 30 deg</Text>
                   </Pressable>
                   <Pressable onPress={() => setRotation(0)} style={styles.rotationButton}>
-                    <Text style={styles.rotationButtonText}>FRONT</Text>
+                    <Text style={styles.rotationButtonText}>RESET VIEW</Text>
                   </Pressable>
-                  <Pressable onPress={() => setRotation((value) => value + 15)} style={styles.rotationButton}>
-                    <Text style={styles.rotationButtonText}>+ 15 deg</Text>
+                  <Pressable onPress={() => setRotation((value) => value + 30)} style={styles.rotationButton}>
+                    <Text style={styles.rotationButtonText}>30 deg ›</Text>
                   </Pressable>
                 </View>
               </View>
               <View style={styles.tipRow}>
                 <View style={styles.tipDot} />
-                <Text style={styles.tipText}>This is a demo preview. Adjust everything before final generation.</Text>
+                <Text style={styles.tipText}>This is a real extruded solid. Your sketch is the model, not a placeholder.</Text>
               </View>
-              <View style={styles.previewActions}>
-                <Pressable onPress={() => { setNotice(''); setScreen('edit'); }} style={styles.backButton}>
-                  <Text style={styles.backButtonText}>Back to edit</Text>
-                </Pressable>
-                <PrimaryButton label="Generate with AI" onPress={requestGeneration} />
-              </View>
-              <Text style={styles.aiCaption}>AI MODEL GENERATION IS A DEMO IN THIS VERSION</Text>
+              {screen === 'preview' ? (
+                <View style={styles.previewActions}>
+                  <Pressable onPress={() => { setNotice(''); setScreen('edit'); }} style={styles.backButton}>
+                    <Text style={styles.backButtonText}>Edit sketch</Text>
+                  </Pressable>
+                  <PrimaryButton compact label="Render final model" onPress={renderModel} />
+                </View>
+              ) : (
+                <>
+                  <PrimaryButton label="Export 3D model (.OBJ)" onPress={exportModel} />
+                  <View style={styles.previewActions}>
+                    <Pressable onPress={() => { setNotice(''); setScreen('preview'); }} style={styles.backButton}>
+                      <Text style={styles.backButtonText}>Adjust model</Text>
+                    </Pressable>
+                    <Pressable onPress={startNewIdea} style={styles.backButton}>
+                      <Text style={styles.backButtonText}>Start a new idea</Text>
+                    </Pressable>
+                  </View>
+                </>
+              )}
+              <Text style={styles.aiCaption}>LOCAL EXTRUSION · AI GENERATION PROVIDER NOT CONNECTED</Text>
             </>
           )}
 
@@ -416,9 +537,23 @@ function ModeButton({ label, active, onPress }: { label: string; active: boolean
   );
 }
 
-function PrimaryButton({ label, onPress }: { label: string; onPress: () => void }) {
+function CanvasAction({ label, onPress, disabled }: { label: string; onPress: () => void; disabled: boolean }) {
   return (
-    <Pressable accessibilityRole="button" onPress={onPress} style={styles.primaryButton}>
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ disabled }}
+      disabled={disabled}
+      onPress={onPress}
+      hitSlop={6}
+    >
+      <Text style={[styles.textButton, disabled && styles.textButtonDisabled]}>{label}</Text>
+    </Pressable>
+  );
+}
+
+function PrimaryButton({ label, onPress, compact = false }: { label: string; onPress: () => void; compact?: boolean }) {
+  return (
+    <Pressable accessibilityRole="button" onPress={onPress} style={[styles.primaryButton, compact && styles.primaryButtonCompact]}>
       <Text style={styles.primaryButtonText}>{label}</Text>
       <Text style={styles.primaryButtonArrow}>→</Text>
     </Pressable>
@@ -462,8 +597,10 @@ const styles = StyleSheet.create({
   modeButtonText: { color: muted, fontSize: 12, fontWeight: '600' },
   modeButtonTextActive: { color: '#9E503B' },
   canvasToolbar: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 },
+  canvasActions: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   canvasLabel: { color: muted, fontSize: 9, fontWeight: '800', letterSpacing: 1.2 },
   textButton: { color: accent, fontSize: 9, fontWeight: '800', letterSpacing: 0.7 },
+  textButtonDisabled: { color: '#C9C8C0' },
   drawingPad: { height: 248, backgroundColor: '#F9F8F3', borderWidth: 1, borderColor: '#E9E7DD', borderRadius: 12, overflow: 'hidden' },
   canvasGrid: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
   gridLine: { position: 'absolute', backgroundColor: '#E9E8E0' },
@@ -488,26 +625,35 @@ const styles = StyleSheet.create({
   promptFooter: { flexDirection: 'row', justifyContent: 'space-between', borderTopWidth: 1, borderTopColor: '#E8E6DE', paddingTop: 9 },
   promptHint: { color: muted, fontSize: 10 },
   promptCount: { color: muted, fontSize: 10 },
+  promptSuggestions: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, marginTop: 11 },
+  suggestionChip: { borderWidth: 1, borderColor: '#E4E1D8', borderRadius: 16, paddingHorizontal: 10, paddingVertical: 6 },
+  suggestionText: { color: '#66695F', fontSize: 10, fontWeight: '600' },
   tipRow: { flexDirection: 'row', alignItems: 'center', marginTop: 14, marginBottom: 14 },
   tipDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#D8A85D', marginRight: 8 },
   tipText: { flex: 1, color: muted, fontSize: 10, lineHeight: 15 },
   primaryButton: { minHeight: 46, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', backgroundColor: ink, borderRadius: 10, paddingHorizontal: 15 },
+  primaryButtonCompact: { flex: 1 },
   primaryButtonText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
   primaryButtonArrow: { color: '#E7B8A7', fontSize: 17, marginLeft: 10, marginTop: -2 },
-  modelStage: { height: 265, backgroundColor: '#F5F3ED', borderRadius: 13, alignItems: 'center', justifyContent: 'center', overflow: 'hidden', marginBottom: 18 },
-  modelFloor: { position: 'absolute', width: 245, height: 76, borderRadius: 130, backgroundColor: '#EAE7DE', bottom: 31 },
-  modelGroup: { width: 210, height: 205, alignItems: 'center', justifyContent: 'center' },
-  modelShadow: { position: 'absolute', height: 18, borderRadius: 20, backgroundColor: '#C5C2B8', bottom: 24, opacity: 0.55 },
-  modelLayer: { position: 'absolute', width: 118, height: 22, borderRadius: 4, opacity: 0.76 },
-  modelFace: { position: 'absolute', width: 112, height: 120, bottom: 40, left: 49, borderRadius: 7, borderWidth: 2, overflow: 'hidden' },
-  modelSide: { position: 'absolute', width: 22, height: 111, bottom: 44, right: 25, borderTopRightRadius: 5, borderBottomRightRadius: 5, transform: [{ skewY: '-24deg' }] },
-  modelRoof: { position: 'absolute', width: 82, height: 10, top: 24, left: 13, borderRadius: 5, transform: [{ rotate: '-29deg' }] },
-  modelWindow: { position: 'absolute', width: 22, height: 22, top: 51, left: 15, borderRadius: 4 },
-  modelDoor: { position: 'absolute', width: 25, height: 43, bottom: 0, left: 42, borderTopLeftRadius: 12, borderTopRightRadius: 12 },
-  modelHighlight: { position: 'absolute', width: 3, height: 86, left: 7, top: 15, borderRadius: 2, opacity: 0.7 },
-  modelTop: { position: 'absolute', width: 112, height: 18, bottom: 158, left: 53, borderRadius: 4, transform: [{ skewX: '-35deg' }] },
-  axisTag: { position: 'absolute', top: 12, right: 12, backgroundColor: '#FFFFFFC9', borderRadius: 5, paddingHorizontal: 7, paddingVertical: 5 },
+  modelStage: { height: 300, backgroundColor: '#F6F4EE', borderRadius: 13, alignItems: 'center', justifyContent: 'center', overflow: 'hidden', marginBottom: 12, borderWidth: 1, borderColor: '#EEECE4' },
+  modelStageFinal: { height: 340, backgroundColor: '#F2F1EA' },
+  axisTag: { position: 'absolute', top: 12, right: 12, flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#FFFFFFE8', borderRadius: 12, paddingHorizontal: 9, paddingVertical: 7, borderWidth: 1, borderColor: '#E9E7DF' },
   axisTagText: { color: muted, fontSize: 8, fontWeight: '800', letterSpacing: 0.7 },
+  liveDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#719B74' },
+  modelNameTag: { position: 'absolute', left: 12, top: 12, maxWidth: '48%', backgroundColor: '#FFFFFFE8', borderRadius: 12, paddingHorizontal: 9, paddingVertical: 7, borderWidth: 1, borderColor: '#E9E7DF' },
+  modelNameTagText: { color: ink, fontSize: 9, fontWeight: '700' },
+  modelMeta: { flexDirection: 'row', justifyContent: 'space-around', backgroundColor: '#F8F7F2', borderRadius: 11, paddingVertical: 11, marginBottom: 17 },
+  metaValue: { textAlign: 'center', color: ink, fontSize: 11, fontWeight: '700' },
+  metaLabel: { textAlign: 'center', color: muted, fontSize: 8, fontWeight: '800', letterSpacing: 0.8, marginTop: 4 },
+  renderComplete: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#F1F6ED', borderWidth: 1, borderColor: '#E0E9D7', borderRadius: 11, padding: 11, marginBottom: 13 },
+  renderCheck: { width: 26, height: 26, borderRadius: 13, alignItems: 'center', justifyContent: 'center', backgroundColor: '#DDEAD5', marginRight: 9 },
+  renderCheckText: { color: '#496A42', fontSize: 15, fontWeight: '800' },
+  renderCopy: { flex: 1 },
+  renderTitle: { color: '#3D5A36', fontSize: 12, fontWeight: '700' },
+  renderSubtitle: { color: '#75806E', fontSize: 10, marginTop: 3 },
+  emptyModel: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', backgroundColor: '#F6F4EEEA' },
+  emptyModelTitle: { color: ink, fontSize: 14, fontWeight: '700' },
+  emptyModelBody: { color: muted, fontSize: 11, marginTop: 5 },
   controls: { marginTop: 3, marginBottom: 17 },
   controlHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 },
   controlLabel: { color: muted, fontSize: 9, fontWeight: '800', letterSpacing: 1 },
@@ -531,7 +677,7 @@ const styles = StyleSheet.create({
   previewActions: { flexDirection: 'row', alignItems: 'center', gap: 9 },
   backButton: { minHeight: 46, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 11, borderWidth: 1, borderColor: '#E7E5DC', borderRadius: 10 },
   backButtonText: { color: ink, fontSize: 11, fontWeight: '600' },
-  aiCaption: { textAlign: 'center', color: '#96968D', fontSize: 8, fontWeight: '800', letterSpacing: 1, marginTop: 11 },
+  aiCaption: { textAlign: 'center', color: '#96968D', fontSize: 8, fontWeight: '800', letterSpacing: 0.8, marginTop: 11, lineHeight: 13 },
   notice: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#F7EFE5', borderWidth: 1, borderColor: '#EBD8C4', borderRadius: 10, padding: 11, marginTop: 14 },
   noticeText: { flex: 1, color: '#705B47', fontSize: 11, lineHeight: 16, marginRight: 8 },
   noticeClose: { color: accent, fontSize: 10, fontWeight: '800', padding: 4 },
