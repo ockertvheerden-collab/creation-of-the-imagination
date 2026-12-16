@@ -1,5 +1,7 @@
 # Creation of the Imagination
 
+3D stuff :)
+
 A mobile-first creative studio prototype built with Expo and React Native for iOS and Android.
 
 ## Try it on your phone
